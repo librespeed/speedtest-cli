@@ -219,6 +219,14 @@ GLOBAL OPTIONS:
                                   Implies --share
 ```
 
+## Upload results without an answer
+
+An upload counts only requests that the server answered with success. A server that refuses every request fails the upload, the same way a server that is down does.
+
+A slow uplink, or `--no-pre-allocate` where the body never ends, can end a run with no answer at all while data was still crossing the link. Bytes count then, as long as some request had been sending for at least 250 ms. A connection dropped at once does not count.
+
+One case cannot be told apart from a slow uplink: a server that reads the whole payload and then never answers. The client cannot see whether the payload sits in the buffers on the way or in the server. Such a run reports the bytes it sent instead of failing.
+
 ## Use a custom backend server list
 The `librespeed-cli` supports loading custom backend server list from a JSON file (remotely via `--server-json` or
 locally via `--local-json`). The format is as below:
