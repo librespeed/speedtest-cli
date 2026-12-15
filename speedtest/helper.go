@@ -450,6 +450,20 @@ func sendTelemetry(telemetryServer defs.TelemetryServer, ispInfo *defs.GetIPResu
 	}
 	defer resp.Body.Close()
 
+	// The result ID is only in the body of a successful response. Without
+	// this check a 404 page becomes the "ID", and the failure is reported as
+	// an unreadable response instead of the status the server sent.
+	if resp.StatusCode < http.StatusOK || resp.StatusCode >= http.StatusMultipleChoices {
+		// The body only explains the failure, so a short prefix is enough.
+		// It is server-controlled text and may reach a terminal.
+		body, _ := io.ReadAll(io.LimitReader(resp.Body, 1024))
+		status := output.Sanitize(resp.Status)
+		if detail := strings.TrimSpace(output.Sanitize(string(body))); detail != "" {
+			return "", fmt.Errorf("telemetry server returned HTTP %s: %s", status, detail)
+		}
+		return "", fmt.Errorf("telemetry server returned HTTP %s", status)
+	}
+
 	id, err := io.ReadAll(resp.Body)
 	if err != nil {
 		output.WriteError("Error when reading HTTP request: %s\n", output.Sanitize(err.Error()))
