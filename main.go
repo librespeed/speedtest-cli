@@ -25,8 +25,9 @@ func main() {
 		Flags: []cli.Flag{
 			cli.HelpFlag,
 			&cli.BoolFlag{
-				Name:  defs.OptionVersion,
-				Usage: "Show the version number and exit",
+				Name:    defs.OptionVersion,
+				Aliases: []string{defs.OptionVersionAlt, defs.OptionVersionAltUpper},
+				Usage:   "Show the version number and exit",
 			},
 			&cli.BoolFlag{
 				Name:    defs.OptionIPv4,

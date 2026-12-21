@@ -161,6 +161,22 @@ func TestCACertFileWithACertificateIsUsed(t *testing.T) {
 	}
 }
 
+// -v and -V are what people try first, and other programs take one or the
+// other for the version.
+func TestVersionHasShortForms(t *testing.T) {
+	long := runCLI(t, "--version")
+	if long.code != 0 || !strings.Contains(long.stdout, "Licensed under") {
+		t.Fatalf("--version: exit status %d, want 0 and the version, stdout:\n%s\nstderr:\n%s", long.code, long.stdout, long.stderr)
+	}
+
+	for _, short := range []string{"-v", "-V"} {
+		r := runCLI(t, short)
+		if r.code != 0 || r.stdout != long.stdout || r.stderr != long.stderr {
+			t.Errorf("%s: exit status %d, stdout:\n%s\nstderr:\n%s\nwant the same as --version:\n%s", short, r.code, r.stdout, r.stderr, long.stdout)
+		}
+	}
+}
+
 // A command line that cannot be parsed is reported once and on stderr. It
 // used to be reported on stdout too, where a script reads the results.
 func TestUsageErrorIsReportedOnceOnStderr(t *testing.T) {

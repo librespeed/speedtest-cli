@@ -36,6 +36,8 @@ const (
 	OptionSkipCertVerify  = "skip-cert-verify"
 	OptionNoPreAllocate   = "no-pre-allocate"
 	OptionVersion         = "version"
+	OptionVersionAlt      = "v"
+	OptionVersionAltUpper = "V"
 	OptionLocalJSON       = "local-json"
 	OptionDebug           = "debug"
 	OptionTelemetryJSON   = "telemetry-json"
