@@ -17,6 +17,11 @@ func main() {
 		Usage:    "Test your Internet speed with LibreSpeed",
 		Action:   speedtest.SpeedTest,
 		HideHelp: true,
+		// Without this the library prints a usage error to stdout as well,
+		// and main reports every error on stderr.
+		OnUsageError: func(_ *cli.Context, err error, _ bool) error {
+			return err
+		},
 		Flags: []cli.Flag{
 			cli.HelpFlag,
 			&cli.BoolFlag{
