@@ -34,7 +34,7 @@ func (c *BytesCounter) Discount(n uint64) {
 	c.total.Add(^(n - 1))
 }
 
-// SetBase sets the base for dividing bytes into megabyte or mebibyte
+// SetMebi makes AvgHumanize count in 1024 instead of 1000
 func (c *BytesCounter) SetMebi(mebi bool) {
 	c.mebi = mebi
 }
@@ -49,13 +49,9 @@ func (c *BytesCounter) AvgBytes() float64 {
 	return float64(c.total.Load()) / time.Since(c.start).Seconds()
 }
 
-// AvgMbps returns the average mbits/second
+// AvgMbps returns the average mbits/second, always of 1000000 bits
 func (c *BytesCounter) AvgMbps() float64 {
-	var base float64 = 125000
-	if c.mebi {
-		base = 131072
-	}
-	return c.AvgBytes() / base
+	return c.AvgBytes() / 125000
 }
 
 // AvgHumanize returns the average bytes/kilobytes/megabytes/gigabytes (or bytes/kibibytes/mebibytes/gibibytes) per second
