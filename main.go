@@ -236,9 +236,15 @@ func main() {
 		},
 	}
 
+	// the help goes through output too, so a failed write is noticed
+	app.Writer = output.Stdout{}
+
 	// run main function with cli options
 	err := app.Run(os.Args)
 	if err != nil {
 		output.Fatalf("Terminated due to error: %s", output.Sanitize(err.Error()))
+	}
+	if err := output.OutError(); err != nil {
+		output.Fatalf("Terminated due to error: cannot write the output: %s", err)
 	}
 }

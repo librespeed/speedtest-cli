@@ -304,15 +304,15 @@ func doSpeedTest(c *cli.Context, servers []defs.Server, telemetryServer defs.Tel
 		var buf bytes.Buffer
 		if err := gocsv.MarshalWithoutHeaders(&reps_csv, &buf); err != nil {
 			output.WriteError("Error generating CSV report: %s\n", err)
-		} else {
-			os.Stdout.WriteString(strings.TrimRight(buf.String(), "\n\r") + "\n")
+			return err
 		}
+		output.WriteOut("%s\n", strings.TrimRight(buf.String(), "\n\r"))
 	} else if c.Bool(defs.OptionJSON) {
 		if b, err := json.Marshal(&reps_json); err != nil {
 			output.WriteError("Error generating JSON report: %s\n", err)
+			return err
 		} else {
-			os.Stdout.Write(b[:])
-			os.Stdout.WriteString("\n")
+			output.WriteOut("%s\n", b)
 		}
 	} else if c.Bool(defs.OptionJSONStream) {
 		output.WriteEvent(output.ResultEvent{Event: "result", Reports: reps_json})

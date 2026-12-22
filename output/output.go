@@ -12,6 +12,7 @@ import (
 	"io"
 	"os"
 	"strings"
+	"sync"
 )
 
 // Default is the package-level output writer used by all package functions.
@@ -23,6 +24,9 @@ type Writer struct {
 	ui    io.Writer // stderr: human-readable UI
 	debug bool      // enable debug output
 	quiet bool      // suppress informational UI output
+
+	mu     sync.Mutex // guards out and outErr, the event stream has a goroutine
+	outErr error      // the first failed write to out
 }
 
 // New creates a new Writer with the given settings.
@@ -56,7 +60,33 @@ func IsQuiet() bool { return Default.quiet }
 func WriteOut(format string, args ...interface{}) { Default.WriteOut(format, args...) }
 
 func (w *Writer) WriteOut(format string, args ...interface{}) {
-	fmt.Fprintf(w.out, format, args...)
+	w.writeOut([]byte(fmt.Sprintf(format, args...)))
+}
+
+// writeOut writes b to stdout at once and keeps the first error for OutError.
+func (w *Writer) writeOut(b []byte) (int, error) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	n, err := w.out.Write(b)
+	if err != nil && w.outErr == nil {
+		w.outErr = err
+	}
+	return n, err
+}
+
+// Stdout is WriteOut as an io.Writer, for a library that prints on its own.
+type Stdout struct{}
+
+func (Stdout) Write(b []byte) (int, error) { return Default.writeOut(b) }
+
+// OutError returns the first error of writing to stdout. The data is what the
+// program was run for, so a run that lost some of it is not a success.
+func OutError() error { return Default.OutError() }
+
+func (w *Writer) OutError() error {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	return w.outErr
 }
 
 // --- WriteUI: stderr (informational, suppressed when quiet) ---
