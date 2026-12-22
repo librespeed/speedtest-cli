@@ -194,9 +194,9 @@ func main() {
 			},
 			&cli.StringFlag{
 				Name: defs.OptionTelemetryJSON,
-				Usage: "Load telemetry server settings from a JSON file. This\n" +
-					"\toptions overrides --" + defs.OptionTelemetryLevel + ", --" + defs.OptionTelemetryServer + ",\n" +
-					"\t--" + defs.OptionTelemetryPath + ", and --" + defs.OptionTelemetryShare + ". Implies --" + defs.OptionShare,
+				Usage: "Load telemetry server settings from a JSON file.\n" +
+					"\t--" + defs.OptionTelemetryLevel + ", --" + defs.OptionTelemetryServer + ", --" + defs.OptionTelemetryPath + "\n" +
+					"\tand --" + defs.OptionTelemetryShare + " override it. Implies --" + defs.OptionShare,
 			},
 			&cli.StringFlag{
 				Name: defs.OptionTelemetryLevel,
@@ -218,7 +218,7 @@ func main() {
 			&cli.StringFlag{
 				Name: defs.OptionTelemetryExtra,
 				Usage: "Send a custom message along with the telemetry results.\n" +
-					"\tImplies --" + defs.OptionShare,
+					"\tDoes not imply --" + defs.OptionShare,
 			},
 			&cli.IntFlag{
 				Name:  defs.OptionFwmark,
