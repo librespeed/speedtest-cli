@@ -315,7 +315,11 @@ func (s *Server) PingAndJitter(count int) (float64, float64, error) {
 		},
 	}))
 
+	var fellBack atomic.Bool
+	req = req.WithContext(WithFallback(req.Context(), func() { fellBack.Store(true) }))
+
 	for i := 0; i < count; i++ {
+		fellBack.Store(false)
 		start := time.Now()
 		resp, err := http.DefaultClient.Do(req)
 		if err != nil {
@@ -326,7 +330,11 @@ func (s *Server) PingAndJitter(count int) (float64, float64, error) {
 		resp.Body.Close()
 		end := time.Now()
 
-		pings = append(pings, rttMillis(end.Sub(start)))
+		// A ping that gave up on HTTP/3 carries the wait before that, which is
+		// no latency. The first one is discarded below.
+		if i == 0 || !fellBack.Load() {
+			pings = append(pings, rttMillis(end.Sub(start)))
+		}
 	}
 
 	for _, addr := range remotes {

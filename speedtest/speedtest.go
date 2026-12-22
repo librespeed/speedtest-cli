@@ -298,6 +298,7 @@ func SpeedTest(c *cli.Context) error {
 	}
 	http.DefaultClient.Transport = pt
 	activeTransport = pt
+	defer pt.closeQUIC()
 	// telemetry stays on TCP, even when it shares a host with a test server
 	telemetryClient = &http.Client{Transport: sanitizingTransport{pt.base}, Timeout: http.DefaultClient.Timeout}
 

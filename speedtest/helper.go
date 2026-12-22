@@ -66,6 +66,11 @@ func doSpeedTest(c *cli.Context, servers []defs.Server, telemetryServer defs.Tel
 
 	// fetch current user's IP info
 	for _, currentServer := range servers {
+		// the servers before this one, or those it was picked from, are done
+		if activeTransport != nil {
+			activeTransport.closeQUIC()
+		}
+
 		// get telemetry level
 		currentServer.TLog.SetLevel(telemetryServer.GetLevel())
 
