@@ -26,11 +26,25 @@ import (
 // it falls back to TCP. Networks that drop UDP give no error, only silence.
 const maxH3Handshake = 3 * time.Second
 
+// maxH3Silence is how long auto mode lets an open QUIC connection go without
+// hearing from the server before it falls back to TCP. UDP that stops getting
+// through gives no error, and quic-go would wait 30 seconds for it, longer
+// than a test takes.
+//
+// h3KeepAlive is how long a connection is quiet before the server's QUIC
+// stack is asked for a sign of life. It answers while the server takes its
+// time over a request, so only a dead path is silent.
+const (
+	maxH3Silence = 3 * time.Second
+	h3KeepAlive  = 500 * time.Millisecond
+)
+
 // protoTransport sends requests to the test servers over the HTTP version
 // given with --http-version; other requests (server list, telemetry) use base.
 // In auto mode a server moves to HTTP/3 once it advertises it via Alt-Svc,
-// and back to TCP if QUIC then fails. A forced version never falls back.
-// HTTP/3 is never used through a proxy: QUIC cannot go through one.
+// and back to TCP for good if QUIC then fails or goes silent. A forced
+// version never falls back. HTTP/3 is never used through a proxy: QUIC
+// cannot go through one.
 // Each download and upload worker gets its own connection: HTTP/2 and HTTP/3
 // would otherwise carry every stream over one connection, with one
 // congestion window, where HTTP/1.1 opens one per stream.
@@ -38,8 +52,8 @@ type protoTransport struct {
 	version string
 	base    *http.Transport
 	tcp     *http.Transport // requests outside the workers: probe, IP info
-	h3      *http3.Transport
-	newH3   func() *http3.Transport
+	h3      *h3Transport
+	newH3   func() *h3Transport
 
 	mu       sync.Mutex
 	hosts    map[string]string // test servers: "", "h3" or "tcp" in auto mode
@@ -50,7 +64,68 @@ type protoTransport struct {
 // workerTransports are the transports of one download or upload worker.
 type workerTransports struct {
 	tcp *http.Transport
-	h3  *http3.Transport
+	h3  *h3Transport
+}
+
+// h3Transport is an HTTP/3 transport that remembers the connections it
+// opened: the last one to each server, to tell whether it has gone silent,
+// and all of them, to close them. http3 only forgets a connection that failed
+// a request, even if the connection itself is still open.
+type h3Transport struct {
+	*http3.Transport
+
+	mu   sync.Mutex
+	last map[string]*quic.Conn // by the host of the request URL
+	all  []*quic.Conn
+}
+
+// dialedHost is the context key for the host of the request that a dial is
+// made for: http3 passes the dial an address made from it.
+type dialedHost struct{}
+
+func (h *h3Transport) RoundTrip(req *http.Request) (*http.Response, error) {
+	ctx := context.WithValue(req.Context(), dialedHost{}, req.URL.Host)
+	return h.Transport.RoundTrip(req.WithContext(ctx))
+}
+
+func (h *h3Transport) opened(ctx context.Context, conn *quic.Conn) {
+	host, _ := ctx.Value(dialedHost{}).(string)
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	h.last[host] = conn
+	h.all = append(h.all, conn)
+}
+
+// closeAll closes every connection. A later request opens a new one.
+func (h *h3Transport) closeAll() {
+	h.CloseIdleConnections()
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	for _, conn := range h.all {
+		conn.CloseWithError(quic.ApplicationErrorCode(http3.ErrCodeNoError), "")
+	}
+	h.all = nil
+	clear(h.last)
+}
+
+// silence returns the error of the connection to host if it ended because
+// nothing came from the server any more, and nil otherwise.
+func (h *h3Transport) silence(host string) error {
+	h.mu.Lock()
+	conn := h.last[host]
+	h.mu.Unlock()
+	if conn == nil {
+		return nil
+	}
+	if err := context.Cause(conn.Context()); wentSilent(err) {
+		return err
+	}
+	return nil
+}
+
+func wentSilent(err error) bool {
+	var idle *quic.IdleTimeoutError
+	return errors.As(err, &idle)
 }
 
 // observation is what the responses from one test server actually ran over.
@@ -85,15 +160,23 @@ func newProtoTransport(version string, tcp *http.Transport, network string, dial
 	}
 	if version == "auto" {
 		quicConf.HandshakeIdleTimeout = handshakeBudget(timeout)
+		quicConf.MaxIdleTimeout = maxH3Silence
+		quicConf.KeepAlivePeriod = h3KeepAlive
 	}
-	t.newH3 = func() *http3.Transport {
-		return &http3.Transport{
+	t.newH3 = func() *h3Transport {
+		h := &h3Transport{last: map[string]*quic.Conn{}}
+		h.Transport = &http3.Transport{
 			TLSClientConfig: tcp.TLSClientConfig.Clone(),
 			QUICConfig:      quicConf.Clone(),
 			Dial: func(ctx context.Context, addr string, tlsConf *tls.Config, quicConf *quic.Config) (*quic.Conn, error) {
-				return dialQUIC(ctx, network, dialer, addr, tlsConf, quicConf)
+				conn, err := dialQUIC(ctx, network, dialer, addr, tlsConf, quicConf)
+				if err == nil {
+					h.opened(ctx, conn)
+				}
+				return conn, err
 			},
 		}
+		return h
 	}
 	t.h3 = t.newH3()
 	return t, nil
@@ -101,7 +184,7 @@ func newProtoTransport(version string, tcp *http.Transport, network string, dial
 
 // transportsFor returns the transports of the worker that sent req, made on
 // its first request, or the shared ones for a request outside the workers.
-func (t *protoTransport) transportsFor(req *http.Request) (*http.Transport, *http3.Transport) {
+func (t *protoTransport) transportsFor(req *http.Request) (*http.Transport, *h3Transport) {
 	worker, ok := defs.Worker(req.Context())
 	if !ok {
 		return t.tcp, t.h3
@@ -114,6 +197,18 @@ func (t *protoTransport) transportsFor(req *http.Request) (*http.Transport, *htt
 		t.workers[worker] = w
 	}
 	return w.tcp, w.h3
+}
+
+// closeQUIC closes the QUIC connections to the servers that are done with. In
+// auto mode the keep-alives would otherwise hold them open for the rest of the
+// run. No request may be running.
+func (t *protoTransport) closeQUIC() {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	t.h3.closeAll()
+	for _, w := range t.workers {
+		w.h3.closeAll()
+	}
 }
 
 // handshakeBudget leaves at least two thirds of the client timeout for TCP.
@@ -219,13 +314,23 @@ func (t *protoTransport) roundTrip(req *http.Request, state string) (*http.Respo
 	}
 
 	if state == "h3" {
-		resp, err := h3.RoundTrip(req)
-		// no time left for TCP once the caller's context is done
-		if err == nil || req.Context().Err() != nil {
-			return resp, err
+		// http3 would open a new connection in place of a silent one, only to
+		// wait through the same silence. Nothing of req is sent yet, so it can
+		// go over TCP whatever its method.
+		if err := h3.silence(req.URL.Host); err != nil {
+			t.fallBack(req, err)
+			return tcp.RoundTrip(req)
 		}
-		output.WriteUI("%s, falling back to TCP\n", h3Failure(req.URL.Host, err))
-		t.setState(req.URL.Host, "tcp")
+		resp, err := h3.RoundTrip(req)
+		if err == nil {
+			resp.Body = &h3Body{resp.Body, func(err error) { t.fallBack(req, err) }}
+			return resp, nil
+		}
+		// no time left for TCP once the caller's context is done
+		if req.Context().Err() != nil {
+			return nil, err
+		}
+		t.fallBack(req, err)
 		if !replayable(req) {
 			return nil, err
 		}
@@ -236,8 +341,12 @@ func (t *protoTransport) roundTrip(req *http.Request, state string) (*http.Respo
 	if err != nil || state != "" || !advertisesH3(resp, req.URL) {
 		return resp, err
 	}
-	output.WriteDebug("%s advertises HTTP/3, switching to it\n", output.Sanitize(req.URL.Host))
-	t.setState(req.URL.Host, "h3")
+	if t.move(req.URL.Host, "", "h3") {
+		output.WriteDebug("%s advertises HTTP/3, switching to it\n", output.Sanitize(req.URL.Host))
+	} else if t.stateOf(req.URL.Host) == "tcp" {
+		// it has moved to HTTP/3 and back since req was sent
+		return resp, nil
+	}
 	// repeat the request over HTTP/3 when possible, so what CheckUp reports
 	// is what the test then runs over
 	if !replayable(req) {
@@ -272,10 +381,48 @@ func h3Failure(host string, err error) string {
 	return fmt.Sprintf("HTTP/3 to %s failed: %s", output.Sanitize(host), sanitizedError{err})
 }
 
-func (t *protoTransport) setState(host, state string) {
+// h3Body is the body of an HTTP/3 response in auto mode. It reports a
+// connection that went silent while the body was read. quic-go fails the read
+// before it marks the connection as closed, so the next request could still
+// take the connection for a good one.
+type h3Body struct {
+	io.ReadCloser
+	silent func(error)
+}
+
+func (b *h3Body) Read(p []byte) (int, error) {
+	n, err := b.ReadCloser.Read(p)
+	if wentSilent(err) {
+		b.silent(err)
+	}
+	return n, err
+}
+
+// fallBack moves the server of req from HTTP/3 to TCP for good because of err.
+// It says so once, as the requests of several workers can fail together.
+func (t *protoTransport) fallBack(req *http.Request, err error) {
+	defs.FellBack(req.Context())
+	if t.move(req.URL.Host, "h3", "tcp") {
+		output.WriteUI("%s, falling back to TCP\n", h3Failure(req.URL.Host, err))
+	}
+}
+
+func (t *protoTransport) stateOf(host string) string {
 	t.mu.Lock()
 	defer t.mu.Unlock()
-	t.hosts[host] = state
+	return t.hosts[host]
+}
+
+// move changes the state of host if it is still from, and reports whether it
+// was.
+func (t *protoTransport) move(host, from, to string) bool {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	if t.hosts[host] != from {
+		return false
+	}
+	t.hosts[host] = to
+	return true
 }
 
 func (t *protoTransport) observe(host string, resp *http.Response) {
