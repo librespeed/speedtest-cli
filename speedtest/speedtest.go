@@ -129,8 +129,12 @@ func SpeedTest(c *cli.Context) error {
 	// if --csv-header is given, print the header and exit (same behavior speedtest-cli)
 	if c.Bool(defs.OptionCSVHeader) {
 		var rep []report.CSVReport
-		b, _ := gocsv.MarshalBytes(&rep)
-		os.Stdout.WriteString(string(b))
+		b, err := gocsv.MarshalBytes(&rep)
+		if err != nil {
+			output.WriteError("Error generating CSV report: %s\n", err)
+			return err
+		}
+		output.WriteOut("%s", b)
 		return nil
 	}
 

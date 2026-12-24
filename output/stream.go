@@ -1,9 +1,6 @@
 package output
 
-import (
-	"encoding/json"
-	"sync"
-)
+import "encoding/json"
 
 // --- WriteEvent: NDJSON event stream on stdout (--json-stream) ---
 //
@@ -12,10 +9,7 @@ import (
 // the same reports --json prints. The stream shares stdout with nothing --
 // stream mode implies quiet, and everything human-readable is on stderr.
 
-var (
-	streamMu sync.Mutex // one event per line, even with a ticker goroutine writing
-	stream   bool
-)
+var stream bool
 
 // SetStream enables the NDJSON event stream. Called when --json-stream is set.
 func SetStream(v bool) { stream = v }
@@ -61,7 +55,5 @@ func WriteEvent(v interface{}) {
 		return
 	}
 
-	streamMu.Lock()
-	defer streamMu.Unlock()
-	Default.out.Write(append(b, '\n'))
+	Default.writeOut(append(b, '\n'))
 }
