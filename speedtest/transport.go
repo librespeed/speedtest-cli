@@ -9,7 +9,6 @@ import (
 	"net"
 	"net/http"
 	"net/url"
-	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -55,10 +54,9 @@ type protoTransport struct {
 	h3      *h3Transport
 	newH3   func() *h3Transport
 
-	mu       sync.Mutex
-	hosts    map[string]string // test servers: "", "h3" or "tcp" in auto mode
-	observed map[string]*observation
-	workers  map[int]workerTransports
+	mu      sync.Mutex
+	hosts   map[string]string // test servers: "", "h3" or "tcp" in auto mode
+	workers map[int]workerTransports
 }
 
 // workerTransports are the transports of one download or upload worker.
@@ -128,16 +126,10 @@ func wentSilent(err error) bool {
 	return errors.As(err, &idle)
 }
 
-// observation is what the responses from one test server actually ran over.
-type observation struct {
-	protocols []string // in order of first use
-	tls       *tls.ConnectionState
-}
-
 // newProtoTransport wraps tcp. timeout is the client's timeout, which bounds
 // the QUIC handshake in auto mode so a TCP retry still fits in it.
 func newProtoTransport(version string, tcp *http.Transport, network string, dialer *net.Dialer, timeout time.Duration) (*protoTransport, error) {
-	t := &protoTransport{version: version, tcp: tcp, hosts: map[string]string{}, observed: map[string]*observation{}, workers: map[int]workerTransports{}}
+	t := &protoTransport{version: version, tcp: tcp, hosts: map[string]string{}, workers: map[int]workerTransports{}}
 	switch version {
 	case "auto", "3":
 	case "1", "1.1":
@@ -235,13 +227,9 @@ func (t *protoTransport) RoundTrip(req *http.Request) (*http.Response, error) {
 	if !isServer {
 		return sanitizingTransport{t.base}.RoundTrip(req)
 	}
-	resp, err := sanitizingTransport{roundTripFunc(func(req *http.Request) (*http.Response, error) {
+	return sanitizingTransport{roundTripFunc(func(req *http.Request) (*http.Response, error) {
 		return t.roundTrip(req, state)
 	})}.RoundTrip(req)
-	if err == nil {
-		t.observe(req.URL.Host, resp)
-	}
-	return resp, err
 }
 
 // roundTripFunc lets a function serve as an http.RoundTripper.
@@ -425,40 +413,6 @@ func (t *protoTransport) move(host, from, to string) bool {
 	return true
 }
 
-func (t *protoTransport) observe(host string, resp *http.Response) {
-	t.mu.Lock()
-	defer t.mu.Unlock()
-	o := t.observed[host]
-	if o == nil {
-		o = &observation{}
-		t.observed[host] = o
-	}
-	if !slices.Contains(o.protocols, resp.Proto) {
-		o.protocols = append(o.protocols, resp.Proto)
-	}
-	o.tls = resp.TLS
-}
-
-// resetObserved forgets what host's earlier responses ran over.
-func (t *protoTransport) resetObserved(host string) {
-	t.mu.Lock()
-	defer t.mu.Unlock()
-	delete(t.observed, host)
-}
-
-// observedOn returns the protocols host's responses ran over since the last
-// resetObserved, joined with "+" if auto mode switched midway, and the TLS
-// state of the last one. ok is false if there was no response.
-func (t *protoTransport) observedOn(host string) (protocol string, state *tls.ConnectionState, ok bool) {
-	t.mu.Lock()
-	defer t.mu.Unlock()
-	o := t.observed[host]
-	if o == nil {
-		return "", nil, false
-	}
-	return strings.Join(o.protocols, "+"), o.tls, true
-}
-
 // advertisesH3 reports whether resp offers HTTP/3 on the same host and port.
 func advertisesH3(resp *http.Response, u *url.URL) bool {
 	port := u.Port()
@@ -604,7 +558,8 @@ func dialQUICAddrs(ctx context.Context, ips []net.IP, port string, dialer *net.D
 		tr := &quic.Transport{Conn: pc}
 		conn, err := tr.DialEarly(ctx, raddr, tlsConf, quicConf)
 		if err == nil {
-			go func() { <-conn.Context().Done(); tr.Close(); pc.Close() }()
+			forget := defs.NoteQUIC(conn.LocalAddr(), conn.ConnectionState().TLS)
+			go func() { <-conn.Context().Done(); forget(); tr.Close(); pc.Close() }()
 			return conn, nil
 		}
 		tr.Close()

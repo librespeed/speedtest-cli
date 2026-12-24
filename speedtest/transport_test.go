@@ -277,29 +277,6 @@ func TestAdvertisesH3(t *testing.T) {
 	}
 }
 
-// What the measurement responses ran over is reported, mixed protocols too.
-func TestObservedProtocols(t *testing.T) {
-	srv := testServer(t, true, true)
-	c := newTestClient(t, "auto", srv)
-	pt := c.Transport.(*protoTransport)
-	u, _ := url.Parse(srv.URL)
-	protoOf(t, c, http.MethodGet, srv.URL)
-	if proto, state, ok := pt.observedOn(u.Host); !ok || proto != "HTTP/3.0" || state == nil {
-		t.Fatalf("observed %q, TLS %v, %t; want HTTP/3.0 with TLS", proto, state, ok)
-	}
-	pt.resetObserved(u.Host)
-	if _, _, ok := pt.observedOn(u.Host); ok {
-		t.Fatal("observation kept after reset")
-	}
-	pt.setState(u.Host, "tcp")
-	protoOf(t, c, http.MethodGet, srv.URL)
-	pt.setState(u.Host, "h3")
-	protoOf(t, c, http.MethodGet, srv.URL)
-	if proto, _, _ := pt.observedOn(u.Host); proto != "HTTP/2.0+HTTP/3.0" {
-		t.Fatalf("observed %q, want HTTP/2.0+HTTP/3.0", proto)
-	}
-}
-
 // errors.Join of no errors is nil, and http3 dereferences the connection of
 // a dial that returns a nil error.
 func TestDialQUICWithoutAddresses(t *testing.T) {
@@ -458,5 +435,35 @@ func TestWorkersGetTheirOwnConnection(t *testing.T) {
 				t.Fatalf("%d connections for 3 workers and the shared requests, want 4", conns)
 			}
 		})
+	}
+}
+
+// An upload over HTTP/3 that ends without an answer is reported with the TLS
+// of its own connection, whether it opened that one or found it open.
+func TestUnansweredHTTP3UploadHasItsTLS(t *testing.T) {
+	srv, _, quicConns := countingServer(t)
+	client := newTestClient(t, "3", srv)
+	old := http.DefaultClient
+	http.DefaultClient = client
+	t.Cleanup(func() { http.DefaultClient = old })
+	resp, err := client.Get(srv.URL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp.Body.Close()
+	want := defs.TLSInfo{Version: tls.VersionName(resp.TLS.Version), Cipher: tls.CipherSuiteName(resp.TLS.CipherSuite)}
+
+	quicConns.Store(0)
+	for _, connection := range []string{"new", "open"} {
+		s := defs.Server{Server: srv.URL, UploadURL: "/", Protocol: "HTTP/3.0", NegotiatedTLS: &defs.TLSInfo{Version: "TLS 1.3", Cipher: "of the probe"}}
+		if _, _, err := s.Upload(true, true, false, false, 1, 0, 500*time.Millisecond); err != nil {
+			t.Fatal(err)
+		}
+		if protocol, info, _ := s.RanOver(); protocol != "HTTP/3.0" || info == nil || *info != want {
+			t.Errorf("%s connection: %q with %+v, want %+v", connection, protocol, info, want)
+		}
+	}
+	if n := quicConns.Load(); n != 1 {
+		t.Errorf("the uploads used %d connections, want 1", n)
 	}
 }

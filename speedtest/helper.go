@@ -2,7 +2,6 @@ package speedtest
 
 import (
 	"bytes"
-	"crypto/tls"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -133,12 +132,6 @@ func doSpeedTest(c *cli.Context, servers []defs.Server, telemetryServer defs.Tel
 				output.WriteUI("Ping: %.2f ms\tJitter: %.2f ms\n", p, jitter)
 			}
 
-			// report what the measurements ran over, which in auto mode can
-			// differ from what the probe above saw
-			if activeTransport != nil {
-				activeTransport.resetObserved(u.Host)
-			}
-
 			// get download value
 			var downloadValue float64
 			var bytesRead uint64
@@ -193,18 +186,13 @@ func doSpeedTest(c *cli.Context, servers []defs.Server, telemetryServer defs.Tel
 				output.WriteDebug("Upload test finished in %s: %s, %d byte(s) sent\n", time.Since(uploadStart).Round(time.Millisecond), humanizeRate(upload, c), bw)
 			}
 
-			if activeTransport != nil {
-				if proto, state, ok := activeTransport.observedOn(u.Host); ok && proto != currentServer.Protocol {
+			// report what the measurements ran over, which can differ from what
+			// the probe above saw: after a redirect, and in auto mode
+			if proto, tlsInfo, ok := currentServer.RanOver(); ok {
+				if proto != currentServer.Protocol {
 					output.WriteUI("Protocol used by the test: %s\n", proto)
-					currentServer.Protocol = proto
-					currentServer.NegotiatedTLS = nil
-					if state != nil {
-						currentServer.NegotiatedTLS = &defs.TLSInfo{
-							Version: tls.VersionName(state.Version),
-							Cipher:  tls.CipherSuiteName(state.CipherSuite),
-						}
-					}
 				}
+				currentServer.Protocol, currentServer.NegotiatedTLS = proto, tlsInfo
 			}
 
 			// print result if --simple is given

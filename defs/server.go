@@ -4,7 +4,6 @@ import (
 	"bytes"
 	"context"
 	"crypto/rand"
-	"crypto/tls"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -54,6 +53,9 @@ type Server struct {
 	// the GET of the probe is not asked, so its upload gets the redirect as
 	// its answer and fails.
 	probeRedirected bool
+
+	// What the data counted by Download and Upload ran over, see RanOver.
+	counted ranOver
 }
 
 // TLSInfo names the negotiated TLS parameters of a connection.
@@ -82,6 +84,7 @@ func (s *Server) CheckUp() error {
 
 	// not known until this probe is answered
 	s.probeRedirected = false
+	s.counted = ranOver{}
 
 	u, err := s.GetURL()
 	if err != nil {
@@ -113,14 +116,11 @@ func (s *Server) CheckUp() error {
 	// in the choice, and Go does not allow that set to be configured at all.
 	// Two runs can therefore differ several-fold for a reason the numbers alone
 	// do not show, which is what this line is for.
-	if resp.TLS != nil {
+	if info := connectionOf(resp).tls; info != nil {
 		// Kept for the report as well as logged: the cipher explains the
 		// number next to it, and a debug line is gone when the history
 		// entry it would explain is read.
-		s.NegotiatedTLS = &TLSInfo{
-			Version: tls.VersionName(resp.TLS.Version),
-			Cipher:  tls.CipherSuiteName(resp.TLS.CipherSuite),
-		}
+		s.NegotiatedTLS = info
 		output.WriteDebug("Negotiated %s with %s\n",
 			s.NegotiatedTLS.Version, s.NegotiatedTLS.Cipher)
 	} else {
@@ -444,6 +444,9 @@ func (s *Server) Download(silent bool, useBytes, useMebi bool, requests int, chu
 	var succeeded atomic.Bool
 	var lastErr atomic.Pointer[error]
 	var failed bool
+	// what the requests that brought data ran over
+	var mu sync.Mutex
+	var counted ranOver
 
 	// one read buffer per worker, reused by its replacement requests: only
 	// one request per worker runs at a time
@@ -471,7 +474,8 @@ func (s *Server) Download(silent bool, useBytes, useMebi bool, requests int, chu
 		// and Go's HTTP/2 client sends a WINDOW_UPDATE frame, in its own
 		// write, after every read that frees 4 KiB. Hiding ReadFrom makes
 		// CopyBuffer read into the larger buffer instead.
-		n, err := io.CopyBuffer(struct{ io.Writer }{io.Discard}, io.TeeReader(resp.Body, counter), bufs[worker])
+		received := firstWrite{w: counter}
+		n, err := io.CopyBuffer(struct{ io.Writer }{io.Discard}, io.TeeReader(resp.Body, &received), bufs[worker])
 		if n == 0 {
 			// success without a single byte is not test data either
 			if err == nil {
@@ -483,6 +487,9 @@ func (s *Server) Download(silent bool, useBytes, useMebi bool, requests int, chu
 		// the end of the test, --timeout or the server. What arrived did
 		// cross the link, and on a slow link no request gets its whole body.
 		succeeded.Store(true)
+		mu.Lock()
+		counted.add(connectionOf(resp), received.at)
+		mu.Unlock()
 		if err != nil && !errors.Is(err, context.Canceled) && !errors.Is(err, context.DeadlineExceeded) {
 			output.WriteDebug("Failed when reading HTTP response: %s\n", err)
 		}
@@ -580,6 +587,7 @@ Loop:
 		}
 		return 0, 0, errors.New("no download request was answered before the test ended")
 	}
+	s.counted.merge(counted)
 	return counter.AvgMbps(), counter.Total(), nil
 }
 
@@ -615,8 +623,12 @@ func (s *Server) Upload(noPrealloc, silent, useBytes, useMebi bool, requests int
 	// The payload has to go where the upload URL is, and a redirect moves
 	// it. A server whose probe was redirected is asked for that place. One
 	// whose probe was not gets no request it did not get before.
+	//
+	// version is the HTTP version that server last answered with, or the one the
+	// probe was answered with as long as it has not.
+	version := s.Protocol
 	if s.probeRedirected {
-		if u, err = uploadTarget(ctx, u); err != nil {
+		if u, err = uploadTarget(ctx, u, &version); err != nil {
 			output.WriteDebug("Failed to follow the upload URL: %s\n", output.Sanitize(err.Error()))
 			return 0, 0, err
 		}
@@ -632,6 +644,10 @@ func (s *Server) Upload(noPrealloc, silent, useBytes, useMebi bool, requests int
 	var succeeded, carried atomic.Bool
 	var refusedWith, lastErr atomic.Pointer[error]
 	var failed bool
+	// what the requests whose data stays counted ran over, by whether they
+	// were answered
+	var mu sync.Mutex
+	var counted, unanswered ranOver
 
 	// The client follows a POST answered with 301, 302 or 303 as a GET
 	// without the payload, and the answer to that GET would count as an
@@ -654,7 +670,11 @@ func (s *Server) Upload(noPrealloc, silent, useBytes, useMebi bool, requests int
 		}
 		countingReader := io.TeeReader(bodyReader, sent)
 
-		uploadReq, err := http.NewRequestWithContext(WithWorker(ctx, worker), http.MethodPost, u.String(), countingReader)
+		// with the test over, or a body that never ends, there is no answer
+		// to tell what the data went over
+		var trace connectionTrace
+		reqCtx := httptrace.WithClientTrace(WithWorker(ctx, worker), trace.hooks(u.Scheme == "https"))
+		uploadReq, err := http.NewRequestWithContext(reqCtx, http.MethodPost, u.String(), countingReader)
 		if err != nil {
 			output.WriteDebug("Failed when creating HTTP request: %s\n", err)
 			return
@@ -677,6 +697,21 @@ func (s *Server) Upload(noPrealloc, silent, useBytes, useMebi bool, requests int
 		}
 
 		resp, err := client.Do(uploadReq)
+		defer func() {
+			mu.Lock()
+			defer mu.Unlock()
+			if resp != nil {
+				version = resp.Proto
+			}
+			since, ok := sent.counted()
+			switch {
+			case !ok:
+			case resp != nil:
+				counted.add(connectionOf(resp), since)
+			default:
+				unanswered.add(trace.connection(), since)
+			}
+		}()
 		// A request that was not accepted has still carried data when it
 		// had been sending for a while, however it ended: with the test, at
 		// the client timeout or on a dropped connection. A body that never
@@ -838,6 +873,14 @@ Loop:
 			return 0, 0, errors.New("no upload request was answered before the test ended")
 		}
 	}
+	// Only an answer tells HTTP/1.0 from HTTP/1.1. The uploads without one are
+	// taken to have the version of the last answer.
+	if since, used := unanswered.protocols["HTTP/1.1"]; used && version == "HTTP/1.0" {
+		delete(unanswered.protocols, "HTTP/1.1")
+		unanswered.protocols[version] = since
+	}
+	s.counted.merge(counted)
+	s.counted.merge(unanswered)
 	return counter.AvgMbps(), counter.Total(), nil
 }
 
@@ -900,6 +943,14 @@ func (s *sentBytes) sending(lasted bool) bool {
 	return s.whole.IsZero() || s.whole.Sub(s.first) >= sendingProof
 }
 
+// counted returns when the request sent its first byte. ok is false if nothing
+// it has sent is in the count of the test.
+func (s *sentBytes) counted() (since time.Time, ok bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.first, !s.first.IsZero() && !s.gone
+}
+
 // discount takes what the request has sent back out of the count of the
 // test, and keeps out what it may still send.
 func (s *sentBytes) discount() {
@@ -942,7 +993,9 @@ var uploadProbeTimeout = 5 * time.Second
 // runs against the listed URL as it did before. That POST shows only that
 // the place answers. Whether it reads the payload is not known, just as it
 // is not known for the listed URL.
-func uploadTarget(ctx context.Context, listed *url.URL) (*url.URL, error) {
+//
+// It sets version to the HTTP version of the last answer, if it gets any.
+func uploadTarget(ctx context.Context, listed *url.URL, version *string) (*url.URL, error) {
 	client := *http.DefaultClient
 	policy := client.CheckRedirect
 	if policy == nil {
@@ -987,6 +1040,7 @@ func uploadTarget(ctx context.Context, listed *url.URL) (*url.URL, error) {
 			output.WriteDebug("Could not ask where the upload URL is: %s\n", output.Sanitize(err.Error()))
 			return listed, nil
 		}
+		*version = resp.Proto
 		// a short page is read, so that the next hop can use the connection
 		io.Copy(io.Discard, io.LimitReader(resp.Body, 2<<10))
 		resp.Body.Close()
