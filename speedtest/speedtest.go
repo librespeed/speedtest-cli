@@ -155,12 +155,15 @@ func SpeedTest(c *cli.Context) error {
 		}
 
 		if telemetryLevel != "" {
-			if telemetryLevel != "disabled" && telemetryLevel != "basic" && telemetryLevel != "full" && telemetryLevel != "debug" {
-				output.Fatalf("Unsupported telemetry level: %s", telemetryLevel)
-			}
 			telemetryServer.Level = telemetryLevel
 		} else if telemetryServer.Level == "" {
 			telemetryServer.Level = defaultTelemetryLevel
+		}
+		// An unknown level would count as disabled and share nothing.
+		switch telemetryServer.Level {
+		case defs.TelemetryLevelDisabled, defs.TelemetryLevelBasic, defs.TelemetryLevelFull, defs.TelemetryLevelDebug:
+		default:
+			output.Fatalf("Unsupported telemetry level: %s", telemetryServer.Level)
 		}
 
 		if telemetryServerString != "" {

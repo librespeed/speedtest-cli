@@ -207,16 +207,16 @@ GLOBAL OPTIONS:
                                   enabled by default to improve upload performance. To
                                   support systems with insufficient memory, use this
                                   option to avoid out of memory errors (default: false)
-   --telemetry-json value         Load telemetry server settings from a JSON file. This
-                                  options overrides --telemetry-level, --telemetry-server,
-                                  --telemetry-path, and --telemetry-share. Implies --share
+   --telemetry-json value         Load telemetry server settings from a JSON file.
+                                  --telemetry-level, --telemetry-server, --telemetry-path
+                                  and --telemetry-share override it. Implies --share
    --telemetry-level value        Set telemetry data verbosity, available values are:
                                   disabled, basic, full, debug. Implies --share
    --telemetry-server value       Set the telemetry server base URL. Implies --share
    --telemetry-path value         Set the telemetry upload path. Implies --share
    --telemetry-share value        Set the telemetry share link path. Implies --share
    --telemetry-extra value        Send a custom message along with the telemetry results.
-                                  Implies --share
+                                  Does not imply --share
 ```
 
 ## Upload results without an answer
@@ -282,8 +282,13 @@ For `telemetryLevel`, four values are available:
 - `full` to enable telemetry with result and timing
 - `debug` to enable the most verbose telemetry information
 
+Without a value it is `basic`. Any other value is an error.
+
 `server` defines the base URL for the backend's endpoints. `path` is the path for uploading the telemetry result, and
 `shareURL` is the path for fetching the uploaded result in PNG format.
+
+The `--telemetry-level`, `--telemetry-server`, `--telemetry-path` and `--telemetry-share` options override what the
+file says.
 
 Currently, `--telemetry-json` only supports loading a local JSON file.
 
