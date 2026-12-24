@@ -112,12 +112,16 @@ func (t *TelemetryServer) GetPath() (*url.URL, error) {
 	return u, nil
 }
 
-// GetShare parses and returns the telemetry share path
+// GetShare parses and returns the telemetry share path. The link is meant to be
+// passed on, so the user, password and query of the server URL stay out of it.
 func (t *TelemetryServer) GetShare() (*url.URL, error) {
 	u, err := url.Parse(t.Server)
 	if err != nil {
 		return nil, err
 	}
-	u.Path = path.Join(u.Path, t.Share) + "/"
-	return u, nil
+	return &url.URL{
+		Scheme: u.Scheme,
+		Host:   u.Host,
+		Path:   path.Join(u.Path, t.Share) + "/",
+	}, nil
 }
