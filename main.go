@@ -65,7 +65,7 @@ func main() {
 			},
 			&cli.BoolFlag{
 				Name:  defs.OptionMebiBytes,
-				Usage: "Use 1024 bytes as 1 kilobyte instead of 1000",
+				Usage: "With --" + defs.OptionBytes + ", use 1024 bytes as 1 kilobyte instead of 1000",
 			},
 			&cli.StringFlag{
 				Name: defs.OptionDistance,

@@ -476,11 +476,11 @@ func humanizeRate(mbps float64, c *cli.Context) string {
 }
 
 func humanizeMbps(mbps float64, useMebi bool) string {
-	val := mbps / 8
 	var base float64 = 1000
 	if useMebi {
 		base = 1024
 	}
+	val := mbps * 125000 / base / base
 
 	if val < 1 {
 		if kb := val * base; kb < 1 {
