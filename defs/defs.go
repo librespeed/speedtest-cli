@@ -3,7 +3,9 @@ package defs
 import (
 	"encoding/json"
 	"net"
+	"net/netip"
 	"strings"
+	"unicode"
 )
 
 var (
@@ -36,7 +38,7 @@ type IPInfoResponse struct {
 }
 
 // IP returns the client IP address, preferring rawIspInfo and falling
-// back to the first token of processedString when it is a valid IP.
+// back to the one processedString begins with.
 func (g *GetIPResult) IP() string {
 	var info IPInfoResponse
 	if len(g.RawISPInfo) > 0 {
@@ -45,10 +47,23 @@ func (g *GetIPResult) IP() string {
 	if info.IP != "" {
 		return info.IP
 	}
+	return leadingAddress(g.ProcessedString)
+}
 
-	fields := strings.Fields(g.ProcessedString)
-	if len(fields) > 0 && net.ParseIP(fields[0]) != nil {
-		return fields[0]
+// leadingAddress returns the IP address a text begins with, or "". It can be
+// in brackets, and a zone, a port or the addresses of proxies can follow it.
+func leadingAddress(text string) string {
+	text = strings.TrimPrefix(strings.TrimSpace(text), "[")
+	if end := strings.IndexFunc(text, func(r rune) bool {
+		return unicode.IsSpace(r) || strings.ContainsRune(",%]", r)
+	}); end >= 0 {
+		text = text[:end]
 	}
-	return ""
+	if ipv4, err := netip.ParseAddrPort(text); err == nil {
+		text = ipv4.Addr().String()
+	}
+	if net.ParseIP(text) == nil {
+		return ""
+	}
+	return text
 }

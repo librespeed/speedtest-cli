@@ -94,8 +94,10 @@ func doSpeedTest(c *cli.Context, servers []defs.Server, telemetryServer defs.Tel
 				output.WriteError("Failed to get IP info: %s\n", output.Sanitize(err.Error()))
 				return err
 			}
-			output.WriteUI("You're testing from: %s\n", output.Sanitize(ispInfo.ProcessedString))
-			output.WriteDebug("IP info: %s\n", output.Sanitize(ispInfo.ProcessedString))
+			if ispInfo.ProcessedString != "" {
+				output.WriteUI("You're testing from: %s\n", output.Sanitize(ispInfo.ProcessedString))
+				output.WriteDebug("IP info: %s\n", output.Sanitize(ispInfo.ProcessedString))
+			}
 
 			// get ping and jitter value
 			var pb *spinner.Spinner
@@ -443,7 +445,11 @@ func sendTelemetry(telemetryServer defs.TelemetryServer, ispInfo *defs.GetIPResu
 	}
 	defer resp.Body.Close()
 
-	id, err := io.ReadAll(resp.Body)
+	if resp.StatusCode < 200 || resp.StatusCode > 299 {
+		return "", fmt.Errorf("telemetry server returned HTTP %d %s", resp.StatusCode, http.StatusText(resp.StatusCode))
+	}
+
+	answer, err := io.ReadAll(resp.Body)
 	if err != nil {
 		output.WriteError("Error when reading HTTP request: %s\n", output.Sanitize(err.Error()))
 		return "", err
@@ -454,15 +460,26 @@ func sendTelemetry(telemetryServer defs.TelemetryServer, ispInfo *defs.GetIPResu
 		return "", err
 	}
 
-	if str := strings.Split(string(id), " "); len(str) != 2 {
-		return "", fmt.Errorf("server returned invalid response: %s", id)
-	} else {
-		q := resultUrl.Query()
-		q.Set("id", str[1])
-		resultUrl.RawQuery = q.Encode()
-
-		return resultUrl.String(), nil
+	id, err := resultID(string(answer))
+	if err != nil {
+		return "", err
 	}
+	q := resultUrl.Query()
+	q.Set("id", id)
+	resultUrl.RawQuery = q.Encode()
+
+	return resultUrl.String(), nil
+}
+
+// resultID takes the ID out of the "id 123" a telemetry server answers with
+// once it has stored a result. When it could not, the ID is missing or the
+// answer is an error text. PHP sends the byte order mark of its files ahead.
+func resultID(answer string) (string, error) {
+	fields := strings.Fields(strings.TrimPrefix(answer, "\ufeff"))
+	if len(fields) != 2 || fields[0] != "id" {
+		return "", fmt.Errorf("server returned invalid response: %s", answer)
+	}
+	return fields[1], nil
 }
 
 // humanizeRate formats a rate the same way the run's own result will be

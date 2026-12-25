@@ -1161,38 +1161,47 @@ func (s *Server) GetIPInfo(distanceUnit string) (*GetIPResult, error) {
 	}
 	defer resp.Body.Close()
 
+	// An error page says nothing about the client's address. The test does not
+	// need one, so it goes on without.
+	if err := refusal("IP info", resp); err != nil {
+		noIPInfo(err)
+		return &ipInfo, nil
+	}
+
 	b, err := io.ReadAll(resp.Body)
 	if err != nil {
 		output.WriteDebug("Failed when reading HTTP response: %s\n", err)
 		return nil, err
 	}
 
+	// PHP sends the byte order mark of its files ahead of the answer.
+	b = bytes.TrimPrefix(b, []byte("\ufeff"))
 	if len(b) > 0 {
 		if err := json.Unmarshal(b, &ipInfo); err != nil {
 			output.WriteDebug("Failed when parsing get IP result: %s\n", err)
 			// %q rather than Sanitize: see CheckUp
 			output.WriteDebug("Received payload: %q\n", b)
-			// A server may return rawIspInfo as an empty string rather than an
-			// object (or wrap the whole payload in processedString); recover
-			// whatever fields parse instead of losing everything.
-			var partial struct {
-				ProcessedString string          `json:"processedString"`
-				RawISPInfo      json.RawMessage `json:"rawIspInfo"`
-			}
-			if err2 := json.Unmarshal(b, &partial); err2 == nil {
-				if partial.ProcessedString != "" {
-					ipInfo.ProcessedString = partial.ProcessedString
-				} else {
-					ipInfo.ProcessedString = string(b)
-				}
-				ipInfo.RawISPInfo = partial.RawISPInfo
-			} else {
-				ipInfo.ProcessedString = string(b)
+			// Some backends send the address as plain text. Any other text is
+			// an error page, even when it comes with HTTP 200.
+			if text := string(b); leadingAddress(text) != "" {
+				ipInfo.ProcessedString = text
 			}
 		}
 	}
+	if ipInfo.ProcessedString == "" && ipInfo.IP() == "" {
+		noIPInfo(errors.New("the IP info request did not return an address"))
+	}
 
 	return &ipInfo, nil
+}
+
+// noIPInfo says why the client's address stays unknown.
+func noIPInfo(reason error) {
+	if output.IsQuiet() {
+		output.WriteDebug("No IP info: %s\n", reason)
+	} else {
+		output.WriteUI("No IP info: %s\n", reason)
+	}
 }
 
 // GetURL parses the server's URL into a url.URL
