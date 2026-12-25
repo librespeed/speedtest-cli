@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/tls"
 	"crypto/x509"
+	"encoding/csv"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -123,8 +124,14 @@ func SpeedTest(c *cli.Context) error {
 		}
 	}
 
-	// set CSV delimiter
-	gocsv.TagSeparator = c.String(defs.OptionCSVDelimiter)
+	// set CSV delimiter, but not as gocsv.TagSeparator, which splits the column
+	// names as well
+	delimiter := csvDelimiter(c.String(defs.OptionCSVDelimiter))
+	gocsv.SetCSVWriter(func(out io.Writer) *gocsv.SafeCSVWriter {
+		w := gocsv.NewSafeCSVWriter(csv.NewWriter(out))
+		w.Comma = delimiter
+		return w
+	})
 
 	// if --csv-header is given, print the header and exit (same behavior speedtest-cli)
 	if c.Bool(defs.OptionCSVHeader) {
@@ -433,6 +440,21 @@ func SpeedTest(c *cli.Context) error {
 		// do speed test on the server
 		return doSpeedTest(c, []defs.Server{servers[serverIdx]}, telemetryServer, network, silent, noICMP)
 	}
+}
+
+// csvDelimiter is the character that value stands for: the first one after any
+// leading spaces, or a tab or a space if there is nothing else. A value with
+// none of these counts as not given.
+func csvDelimiter(value string) rune {
+	if r := []rune(strings.TrimSpace(value)); len(r) > 0 {
+		return r[0]
+	}
+	for _, r := range value {
+		if r == '\t' || r == ' ' {
+			return r
+		}
+	}
+	return ','
 }
 
 // collectPings gathers the ping of every server that answered. It reads the
